@@ -2274,8 +2274,8 @@ static oneslicer_status_t slice_project_model(
             apply_adaptive_layer_height(print, session.adaptive_layer_height_quality);
         attach_progress_callback(print, session);
 
-        Slic3r::StringObjectException warning;
-        Slic3r::StringObjectException validation_error = print.validate(&warning);
+        std::vector<Slic3r::StringObjectException> warnings;
+        Slic3r::StringObjectException validation_error = print.validate(&warnings);
         if (!validation_error.string.empty()) {
             record_error(session, validation_error.string);
             return ONESLICER_ERR_VALIDATION;

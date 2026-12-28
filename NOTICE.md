@@ -16,7 +16,7 @@ This repository embeds a WebAssembly build of
 
 - License: GNU Affero General Public License v3.0 (AGPL-3.0)
 - Copyright: SoftFever and OrcaSlicer contributors
-- Source version: https://github.com/SoftFever/OrcaSlicer/tree/v2.4.2
+- Source version: https://github.com/SoftFever/OrcaSlicer/tree/v2.5.5
 - Compatibility changes: [`patches/apply.py`](patches/apply.py)
 
 Per AGPL-3.0 §13, the complete corresponding source for this modified build,
@@ -30,12 +30,21 @@ AGPL-3.0.
 
 ## OCCT (Open CASCADE Technology)
 
-OCCT 7.8.1 is compiled into the engine for STEP import:
+OCCT 8.0.1 is compiled into the engine for STEP import:
 https://github.com/Open-Cascade-SAS/OCCT
 
 - License: Open CASCADE Technology Public License (modified LGPL-2.1 with a
   static-linking exception)
 - Copyright: Open Cascade SAS and OCCT contributors
+
+## CGAL
+
+CGAL 6.2.1 is compiled into the engine. `wasm/shims-cgal` contains a reduced
+copy of one of its headers: https://github.com/CGAL/cgal
+
+- License: GNU General Public License v3.0 or later / LGPL-3.0 or later,
+  depending on the package
+- Copyright: The CGAL Project
 
 ## oneTBB
 

@@ -344,6 +344,11 @@ if(SLIC3R_WASM AND DEFINED ORCA_WEB_OVERRIDES_DIR)
     "${ORCA_WEB_OVERRIDES_DIR}/src/libslic3r/Format/AssimpImport.cpp"
   )
 
+  # CGAL 6.2 drags Boost.Interval into its line sweep, which does not compile
+  # without directed rounding. See the header in wasm/shims-cgal.
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/Geometry/VoronoiUtilsCgal.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${ORCA_WEB_WASM_DIR}/shims-cgal")
+
 endif()
 """
 
@@ -468,7 +473,30 @@ if _thumb_cpp.exists():
 #    BOOST_LOG_NO_THREADS, so the MT sink type and
 #    current_thread_id attribute don't exist.
 # =============================================================================
+#    OrcaSlicer 2.5 no longer sets BOOST_LOG_NO_THREADS itself and added a
+#    console sink. The bridge switches logging off, so the engine keeps the
+#    no-thread library and its sinks.
 patch("src/libslic3r/utils.cpp", [
+    (
+        r'#include <boost/log/sinks/sync_frontend\.hpp>',
+        r'#include <boost/log/sinks/unlocked_frontend.hpp>',
+        1,
+    ),
+    (
+        r'#include <boost/log/(?:attributes/current_thread_id|sinks/async_frontend)\.hpp>\n',
+        r'',
+        1,
+    ),
+    (
+        r'\bsinks::asynchronous_sink<',
+        r'sinks::unlocked_sink<',
+        1,
+    ),
+    (
+        r'\n\tconsole_sink->stop\(\);',
+        r'',
+        1,
+    ),
     (
         r'boost::log::sinks::synchronous_sink<boost::log::sinks::text_file_backend>',
         r'boost::log::sinks::unlocked_sink<boost::log::sinks::text_file_backend>',
