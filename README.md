@@ -4,7 +4,7 @@
 > OrcaSlicer releases. Licensed under AGPL-3.0 like the original.
 
 Standalone Emscripten build of [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer)
-v2.4.2. This repository contains the C++ bridge, compatibility patches,
+v2.5.5. This repository contains the C++ bridge, compatibility patches,
 toolchain configuration, and release workflow for the host-ready engine.
 
 ## Repository layout
@@ -199,7 +199,7 @@ through the embedded TypeScript binding) before publishing immutable GitHub
 Release assets:
 
 ```text
-wasm-v2.4.2-patchN-multithreaded
+wasm-v2.5.5-patchN-multithreaded
 ```
 
 The first build for an OrcaSlicer version uses the corresponding
@@ -220,7 +220,7 @@ Workers project.
 
 Pull requests from branches of this repository that pass the smoke and
 conformance tests also publish a **prerelease**
-`wasm-v2.4.2-pr<number>.<run>-multithreaded`, so JustSlice-PoC can select the
+`wasm-v2.5.5-pr<number>.<run>-multithreaded`, so JustSlice-PoC can select the
 build before merge. Prereleases never match the `-patchN` numbering and are
 skipped by consumers that resolve the newest release. Closing the PR deletes
 its prereleases and tags (`cleanup-pr-prereleases.yml`).

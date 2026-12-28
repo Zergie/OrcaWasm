@@ -2274,8 +2274,8 @@ static oneslicer_status_t slice_project_model(
             apply_adaptive_layer_height(print, session.adaptive_layer_height_quality);
         attach_progress_callback(print, session);
 
-        Slic3r::StringObjectException warning;
-        Slic3r::StringObjectException validation_error = print.validate(&warning);
+        std::vector<Slic3r::StringObjectException> warnings;
+        Slic3r::StringObjectException validation_error = print.validate(&warnings);
         if (!validation_error.string.empty()) {
             record_error(session, validation_error.string);
             return ONESLICER_ERR_VALIDATION;
@@ -2872,7 +2872,7 @@ static void ensure_nozzle_info_json() {
     ::mkdir("info", 0755); // ignore EEXIST
     if (FILE* f = std::fopen("info/nozzle_info.json", "wb")) {
         static const char kJson[] =
-            R"({"nozzle_hrc":{"hardened_steel":55,"stainless_steel":20,"tungsten_carbide":85,"brass":2,"undefine":0}})";
+            R"({"nozzle_hrc":{"hardened_steel":55,"stainless_steel":20,"tungsten_carbide":85,"brass":2,"E3D":55,"undefine":0}})";
         std::fwrite(kJson, 1, sizeof(kJson) - 1, f);
         std::fclose(f);
     }
@@ -3304,7 +3304,7 @@ oneslicer_status_t oneslicer_get_capabilities(uint8_t** out_json, uint32_t* out_
     constexpr const char* requires_sab = "true";
     const std::string json = std::string(R"({
   "api":{"name":"one-slicer-api","version":"0.7.0"},
-  "engine":{"family":"OrcaSlicer","version":"2.4.2"},
+  "engine":{"family":"OrcaSlicer","version":"2.5.5"},
   "runtime":{"threadingModel":")") + threading_model + R"(","supportedHosts":["web","worker","node"],"requiresSharedArrayBuffer":)" + requires_sab + R"(,"requiresCrossOriginIsolated":)" + requires_sab + R"(,"cancellationMode":"cooperative"},
   "configuration":{"initFormats":["orca.native-json"],"fullProfileFormats":["project.3mf"],"profileApplyFormats":["orca.profile-json","orca.native-json"]},
   "project":{"meshFormats":["stl"],"faceAttributeSemantics":{"triangle":[],"brepFace":[]},"nativeProjectFormats":["project.3mf"],"preservationPolicies":["require","best-effort","portable"],"sliceArtifactExport":"supported"},

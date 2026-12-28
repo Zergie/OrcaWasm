@@ -53,8 +53,8 @@ describe('envExportLine', () => {
 
   it("uses a github-context expression's trailing literal fallback as the local default", () => {
     assert.equal(
-      envExportLine('ORCA_VERSION', "${{ github.event.inputs.orca_version || 'v2.4.2' }}"),
-      'export ORCA_VERSION="${ORCA_VERSION:-v2.4.2}"',
+      envExportLine('ORCA_VERSION', "${{ github.event.inputs.orca_version || 'v2.5.5' }}"),
+      'export ORCA_VERSION="${ORCA_VERSION:-v2.5.5}"',
     )
   })
 

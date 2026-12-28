@@ -143,6 +143,35 @@ patch("CMakeLists.txt", [
         r'cmake_policy(SET CMP0167 OLD)',
         0,
     ),
+    # OrcaSlicer 2.5 embeds a bundled Python for GUI plugins. libslic3r does not
+    # use it, and there is no Python for WASM.
+    (
+        r'(?<!if\(NOT SLIC3R_WASM\)\n)(# Use bundled Python from deps instead of system Python\n.*?'
+        r'add_library\(pybind11::embed ALIAS pybind11_embed\)\n)',
+        r'if(NOT SLIC3R_WASM)\n\1endif()\n',
+        1,
+    ),
+    # Upstream promotes all warnings to errors for the compilers it tests with.
+    # Emscripten's clang is not one of them.
+    (
+        r'^( *)add_compile_options\(-Werror\)$',
+        r'\1add_compile_options($<$<NOT:$<BOOL:${SLIC3R_WASM}>>:-Werror>)',
+        1,
+    ),
+])
+verify_contains(
+    "CMakeLists.txt",
+    "if(NOT SLIC3R_WASM)\n# Use bundled Python",
+    "The bundled Python lookup is not excluded from the WASM build.",
+)
+
+# The desktop executable stages FFmpeg's shared libraries at configure time.
+patch("src/CMakeLists.txt", [
+    (
+        r'if \(NOT APPLE\)(\n\s*set\(output_sos_Release "")',
+        r'if (NOT APPLE AND NOT SLIC3R_WASM)\1',
+        1,
+    ),
 ])
 
 # =============================================================================
@@ -198,9 +227,16 @@ patch("src/libslic3r/CMakeLists.txt", [
         r'TKDESTEP',
         0,
     ),
-    # No guard needed for `opencv_world` or draco: cmake/FindOpenCV.cmake
-    # and Finddraco.cmake already stub `opencv_world` and `draco::draco` as
-    # empty INTERFACE targets and set *_FOUND, and this repo's WASM build
+    # CGAL's config would look for a BoostConfig.cmake; use FindBoost.cmake instead
+    # (same reason as CMP0167 in the root CMakeLists.txt).
+    (
+        r'set\(CMAKE_POLICY_DEFAULT_CMP0167 NEW\)',
+        r'set(CMAKE_POLICY_DEFAULT_CMP0167 OLD)',
+        0,
+    ),
+    # No guard needed for `opencv_world`, draco or assimp: cmake/FindOpenCV.cmake,
+    # FindDraco.cmake and Findassimp.cmake already stub `opencv_world`,
+    # `draco::draco` and `assimp::assimp` as empty INTERFACE targets and set *_FOUND, and this repo's WASM build
     # always prepends cmake/ to CMAKE_MODULE_PATH, so those stubs are
     # the only Find modules that can ever resolve here. (OpenVDB's genexpr
     # guard below is kept — it interacts with the Layer 2 override injection
@@ -282,11 +318,15 @@ if(SLIC3R_WASM AND DEFINED ORCA_WEB_OVERRIDES_DIR)
     "${CMAKE_CURRENT_SOURCE_DIR}/Format/svg.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/OpenVDBUtils.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ObjColorUtils.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Format/AssimpImport.cpp"
+    # Texture-to-color conversion needs OpenCV and is only called by the GUI,
+    # so there is no override for these two.
+    "${CMAKE_CURRENT_SOURCE_DIR}/TexturePainting.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/TextureToColor/TextureToColor.cpp"
   )
   # Files that may be reorganised in future OrcaSlicer versions
   set(_wasm_maybe_stubs
     "${CMAKE_CURRENT_SOURCE_DIR}/SLA/Hollowing.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shape/TextShape.cpp"
   )
   foreach(_f IN LISTS _wasm_maybe_stubs)
     if(EXISTS "${_f}")
@@ -301,8 +341,13 @@ if(SLIC3R_WASM AND DEFINED ORCA_WEB_OVERRIDES_DIR)
     "${ORCA_WEB_OVERRIDES_DIR}/src/libslic3r/OpenVDBUtils.cpp"
     "${ORCA_WEB_OVERRIDES_DIR}/src/libslic3r/ObjColorUtils.cpp"
     "${ORCA_WEB_OVERRIDES_DIR}/src/libslic3r/SLA/Hollowing.cpp"
-    "${ORCA_WEB_OVERRIDES_DIR}/src/libslic3r/Shape/TextShape.cpp"
+    "${ORCA_WEB_OVERRIDES_DIR}/src/libslic3r/Format/AssimpImport.cpp"
   )
+
+  # CGAL 6.2 drags Boost.Interval into its line sweep, which does not compile
+  # without directed rounding. See the header in wasm/shims-cgal.
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/Geometry/VoronoiUtilsCgal.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${ORCA_WEB_WASM_DIR}/shims-cgal")
 
 endif()
 """
@@ -428,7 +473,30 @@ if _thumb_cpp.exists():
 #    BOOST_LOG_NO_THREADS, so the MT sink type and
 #    current_thread_id attribute don't exist.
 # =============================================================================
+#    OrcaSlicer 2.5 no longer sets BOOST_LOG_NO_THREADS itself and added a
+#    console sink. The bridge switches logging off, so the engine keeps the
+#    no-thread library and its sinks.
 patch("src/libslic3r/utils.cpp", [
+    (
+        r'#include <boost/log/sinks/sync_frontend\.hpp>',
+        r'#include <boost/log/sinks/unlocked_frontend.hpp>',
+        1,
+    ),
+    (
+        r'#include <boost/log/(?:attributes/current_thread_id|sinks/async_frontend)\.hpp>\n',
+        r'',
+        1,
+    ),
+    (
+        r'\bsinks::asynchronous_sink<',
+        r'sinks::unlocked_sink<',
+        1,
+    ),
+    (
+        r'\n\tconsole_sink->stop\(\);',
+        r'',
+        1,
+    ),
     (
         r'boost::log::sinks::synchronous_sink<boost::log::sinks::text_file_backend>',
         r'boost::log::sinks::unlocked_sink<boost::log::sinks::text_file_backend>',
@@ -596,27 +664,18 @@ patch("src/libslic3r/Arachne/WallToolPaths.cpp", [
 #     bridge/slicer.cpp. This patch stays as defensive
 #     initialization for genuinely-uninitialized construction paths.
 # =============================================================================
-patch("src/libslic3r/Arachne/WallToolPaths.hpp", [
-    (
-        r'float   min_bead_width;\n    float   min_feature_size;\n    float   min_length_factor;\n    float   wall_transition_length;\n    float   wall_transition_angle;\n    float   wall_transition_filter_deviation;\n    int     wall_distribution_count;\n    bool    is_top_or_bottom_layer;',
-        r'float   min_bead_width = 0.34f;\n'
-        r'    float   min_feature_size = 0.1f;\n'
-        r'    float   min_length_factor = 0.5f;\n'
-        r'    float   wall_transition_length = 0.4f;\n'
-        r'    float   wall_transition_angle = 10.f;\n'
-        r'    float   wall_transition_filter_deviation = 0.1f;\n'
-        r'    int     wall_distribution_count = 1;\n'
-        r'    bool    is_top_or_bottom_layer = false;',
-        1,
-    ),
-])
-verify_contains(
-    "src/libslic3r/Arachne/WallToolPaths.hpp",
-    "float   min_bead_width = 0.34f;",
-    "WallToolPathsParams default-init patch (8f) did not apply — the Arachne "
-    "uninitialized-struct crash this fixes may have regressed (upstream "
-    "OrcaSlicer may have reformatted this struct; update the regex above).",
-)
+#     NOTE (OrcaSlicer 2.5): upstream now has default member initializers in
+#     this struct, so nothing is patched any more. Only make sure they stay.
+if not re.search(
+    r'float\s+min_bead_width\s*=.*?float\s+min_feature_size\s*=.*?float\s+min_length_factor\s*=.*?'
+    r'float\s+wall_transition_length\s*=.*?float\s+wall_transition_angle\s*=.*?'
+    r'float\s+wall_transition_filter_deviation\s*=.*?int\s+wall_distribution_count\s*=.*?'
+    r'bool\s+is_top_or_bottom_layer\s*=',
+    (ORCA / "src/libslic3r/Arachne/WallToolPaths.hpp").read_text(encoding="utf-8"),
+    re.DOTALL,
+):
+    print("FATAL: WallToolPathsParams is not default-initialized (8f)", file=sys.stderr)
+    sys.exit(1)
 
 # =============================================================================
 # 8g. Thread.cpp — keep Emscripten's unsupported thread naming as a no-op
@@ -697,15 +756,10 @@ if not DRY_RUN:
 
 patch("deps/TBB/TBB.cmake", [
     (
-        r'(?s)^if \(FLATPAK AND "\$\{CMAKE_CXX_COMPILER_ID\}" STREQUAL "GNU"\)\s*'
-        r'set\(_patch_command .*?\)\s*else\(\)\s*set\(_patch_command ""\)\s*endif\(\)',
-        'if (EMSCRIPTEN)\n'
-        '    set(_patch_command ${CMAKE_COMMAND} -DTBB_SOURCE_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/wasm-exceptions.cmake)\n'
-        'elseif (FLATPAK AND "${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")\n'
-        '    set(_patch_command ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_LIST_DIR}/GNU.cmake ./cmake/compilers/GNU.cmake)\n'
-        'else()\n'
-        '    set(_patch_command "")\n'
-        'endif ()',
+        r'^if \(MSVC\)(\n\s*set\(_patch_command )',
+        r'if (EMSCRIPTEN)\n'
+        r'    set(_patch_command ${CMAKE_COMMAND} -DTBB_SOURCE_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/wasm-exceptions.cmake)\n'
+        r'elseif (MSVC)\1',
         0,
     ),
 ])
