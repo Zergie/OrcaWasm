@@ -1,5 +1,8 @@
 # orca-wasm — OrcaSlicer WebAssembly engine
 
+> Fork of [Hiosdra/OrcaWasm](https://github.com/Hiosdra/OrcaWasm) that follows newer
+> OrcaSlicer releases. Licensed under AGPL-3.0 like the original.
+
 Standalone Emscripten build of [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer)
 v2.4.2. This repository contains the C++ bridge, compatibility patches,
 toolchain configuration, and release workflow for the host-ready engine.
