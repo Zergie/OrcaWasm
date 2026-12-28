@@ -40,7 +40,7 @@ export function stripYamlComment(value) {
 }
 
 // A GitHub-context expression like ORCA_VERSION's
-//   ${{ github.event.inputs.orca_version || (…github.ref…) || 'v2.4.2' }}
+//   ${{ github.event.inputs.orca_version || (…github.ref…) || 'v2.5.5' }}
 // has no local equivalent for the github.* terms — but its *trailing*
 // `|| 'literal'` fallback is exactly the value CI resolves to when there's no
 // dispatch input and no tag, i.e. the local-build case. Extract that literal
