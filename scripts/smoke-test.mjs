@@ -738,6 +738,17 @@ function gcodeMotionCommands(gcode) {
     .filter((line) => /^G(?:0|1|2|3|5)(?:\s|$)/iu.test(line))
 }
 
+/** Extruding moves inside the ";TYPE:Support..." sections. */
+function supportMoveCount(gcode) {
+  let inSupport = false
+  let count = 0
+  for (const line of gcode.split(/\r?\n/u)) {
+    if (line.startsWith(';TYPE:')) inSupport = line.startsWith(';TYPE:Support')
+    else if (inSupport && /^G[123] .*E\.?\d/u.test(line)) count++
+  }
+  return count
+}
+
 function expectModifierNativeProjectRoundTrip(
   module,
   session,
@@ -789,13 +800,14 @@ function expectModifierNativeProjectRoundTrip(
 function runSupportModifierSmoke(module, session, configureSession = () => {
   initSession(module, session, JSON.stringify({
     ...BASE_CONFIG,
+    enable_support: 1,
     support_type: 'normal(auto)',
     support_threshold_angle: 45,
   }))
 }, assertSupportOutputChange = true) {
-  // The low-resolution sphere has a printable underside and upper surface:
-  // a blocker removes automatically generated supports near the bed, while an
-  // enforcer requests supports on an upper area that automatic support omits.
+  // Automatic support only covers the underside of the sphere near the bed. A
+  // blocker removes it there, while an enforcer requests supports higher up,
+  // where the surface is too steep for automatic support.
   const meshBytes = sphereStl(2, 10)
   configureSession()
 
@@ -824,8 +836,8 @@ function runSupportModifierSmoke(module, session, configureSession = () => {
   const cases = [
     {
       role: 'support-enforcer',
-      position: [9, 0, 16],
-      size: [8, 8, 8],
+      position: [8, 0, 6],
+      size: [8, 8, 6],
     },
     {
       role: 'support-blocker',
@@ -852,9 +864,15 @@ function runSupportModifierSmoke(module, session, configureSession = () => {
     }
 
     const modifiedSupports = sliceSupportProject(module, session, modifier.role)
-    const supportOutputChanged = modifiedSupports !== automaticSupports
-    if (assertSupportOutputChange && !supportOutputChanged) {
-      throw new Error(modifier.role + ' did not change support output from the automatic-support baseline')
+    if (assertSupportOutputChange) {
+      // Count support moves. The whole text always differs by its timestamp.
+      const automatic = supportMoveCount(automaticSupports)
+      const modified = supportMoveCount(modifiedSupports)
+      const changed = modifier.role === 'support-enforcer' ? modified > automatic : modified < automatic
+      if (automatic === 0 || !changed) {
+        throw new Error(modifier.role + ' did not change support output from the automatic-support baseline'
+          + ' (automatic=' + automatic + ', modified=' + modified + ')')
+      }
     }
     expectModifierNativeProjectRoundTrip(
       module,
