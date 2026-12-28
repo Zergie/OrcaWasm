@@ -130,13 +130,6 @@ ${envExports}source "$EMSDK/emsdk_env.sh"
 export CCACHE_DIR="$HOME/.cache/ccache"
 mkdir -p "$CCACHE_DIR"
 ccache --max-size=2G >/dev/null 2>&1 || true
-# Local-only: rolling-release distros (Arch, etc.) ship a much newer CMake
-# than CI's ubuntu-latest. Several deps (EXPAT 2.5.0 confirmed) declare an
-# old cmake_minimum_required() that newer CMake rejects outright ("Compatibility
-# with CMake < 3.5 has been removed"). This env var is CMake's own documented
-# escape hatch (3.31+) and applies to every invocation without patching each
-# dep's CMakeLists.txt. Not needed in CI, so not added to build-wasm.yml.
-export CMAKE_POLICY_VERSION_MINIMUM=3.5
 cd "$(dirname "$0")/.."   # repo root (this script lives in scripts/)
 # The SDK's default cache may be read-only. Keep a local
 # cache beside the build tree; override it with WASM_EM_CACHE when needed.

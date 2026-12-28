@@ -122,6 +122,9 @@ jobs:
       EXTRA_CXX_FLAGS: "-fwasm-exceptions -pthread"
       EXTRA_C_FLAGS: "-sSUPPORT_LONGJMP=wasm -pthread"
       EM_CACHE: /opt/emsdk/upstream/emscripten/cache
+      # Several dependencies (NLopt, for one) declare a cmake_minimum_required()
+      # that CMake 4 rejects. This is CMake's own documented escape hatch.
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
     steps:
       - uses: actions/checkout@v7
