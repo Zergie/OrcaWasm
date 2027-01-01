@@ -1,0 +1,199 @@
+name: Update OrcaSlicer
+
+# Builds new stable OrcaSlicer releases. See "New OrcaSlicer releases" in the README.
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      orca_version:
+        description: 'OrcaSlicer tag to (re)try, e.g. v2.5.6. Empty: the latest release, if new'
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: update-orcaslicer
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # creates the update branch
+    outputs:
+      version: ${{ steps.detect.outputs.version }}
+      previous: ${{ steps.detect.outputs.previous }}
+      branch: ${{ steps.detect.outputs.branch }}
+      fresh: ${{ steps.detect.outputs.fresh }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Look for a new release and create its branch
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.orca_version }}
+        run: |
+          source versions.env
+          # "latest" leaves out drafts and prereleases.
+          VERSION="${REQUESTED:-$(gh api repos/OrcaSlicer/OrcaSlicer/releases/latest --jq .tag_name)}"
+          if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+){2,3}$ ]]; then
+            echo "::error::Unexpected OrcaSlicer version: '$VERSION'"
+            exit 1
+          fi
+          NEWEST=$(printf '%s\n' "$ORCA_VERSION" "$VERSION" | sort -V | tail -n 1)
+          if [[ "$VERSION" == "$ORCA_VERSION" || "$NEWEST" != "$VERSION" ]]; then
+            echo "Nothing to do: on $ORCA_VERSION, found $VERSION."
+            exit 0
+          fi
+
+          BRANCH="update/$VERSION"
+          FRESH=true
+          if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
+            if [[ -z "$REQUESTED" ]]; then
+              echo "Nothing to do: $VERSION was already tried on $BRANCH."
+              exit 0
+            fi
+            echo "Continuing on the existing branch $BRANCH."
+            FRESH=false
+          else
+            git switch -c "$BRANCH"
+            node scripts/set-orca-version.mjs "$VERSION"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -am "Build OrcaSlicer ${VERSION#v}"
+            git push origin "$BRANCH"
+          fi
+          {
+            echo "version=$VERSION"
+            echo "previous=$ORCA_VERSION"
+            echo "branch=$BRANCH"
+            echo "fresh=$FRESH"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.version != ''
+    permissions:
+      contents: write  # publishes the release
+    uses: ./.github/workflows/build-wasm.yml
+    with:
+      orca_version: ${{ needs.detect.outputs.version }}
+      ref: ${{ needs.detect.outputs.branch }}
+      # An existing branch can hold fixes that nobody has reviewed yet.
+      dry_run: ${{ needs.detect.outputs.fresh != 'true' }}
+
+  # Only an update that needed no fix gets here. Pushes with the workflow
+  # token start no other workflow, so nothing is built twice.
+  merge:
+    needs: [detect, build]
+    if: needs.detect.outputs.fresh == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Merge the update branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: ${{ needs.detect.outputs.branch }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/merges" --silent \
+            -f base="$BASE" -f head="$BRANCH" -f commit_message="Merge OrcaSlicer ${VERSION#v}"
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
+
+  fix-1:
+    needs: [detect, build]
+    if: ${{ !cancelled() && needs.build.result == 'failure' }}
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/claude-fix.yml
+    with:
+      version: ${{ needs.detect.outputs.version }}
+      previous: ${{ needs.detect.outputs.previous }}
+      branch: ${{ needs.detect.outputs.branch }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  rebuild-1:
+    needs: [detect, fix-1]
+    if: ${{ !cancelled() && needs.fix-1.outputs.changed == 'true' }}
+    permissions:
+      contents: write  # build-wasm.yml asks for it, a dry run does not use it
+    uses: ./.github/workflows/build-wasm.yml
+    with:
+      orca_version: ${{ needs.detect.outputs.version }}
+      ref: ${{ needs.detect.outputs.branch }}
+      dry_run: true
+
+  fix-2:
+    needs: [detect, rebuild-1]
+    if: ${{ !cancelled() && needs.rebuild-1.result == 'failure' }}
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/claude-fix.yml
+    with:
+      version: ${{ needs.detect.outputs.version }}
+      previous: ${{ needs.detect.outputs.previous }}
+      branch: ${{ needs.detect.outputs.branch }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  rebuild-2:
+    needs: [detect, fix-2]
+    if: ${{ !cancelled() && needs.fix-2.outputs.changed == 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-wasm.yml
+    with:
+      orca_version: ${{ needs.detect.outputs.version }}
+      ref: ${{ needs.detect.outputs.branch }}
+      dry_run: true
+
+  report:
+    needs: [detect, build, merge, fix-1, rebuild-1, fix-2, rebuild-2]
+    if: ${{ always() && needs.detect.outputs.version != '' && needs.merge.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: ${{ needs.detect.outputs.branch }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          RELEASED: ${{ needs.build.result == 'success' && needs.detect.outputs.fresh == 'true' }}
+          PASSES: ${{ needs.build.result == 'success' || needs.rebuild-1.result == 'success' || needs.rebuild-2.result == 'success' }}
+          CLAUDE_RAN: ${{ needs.fix-1.outputs.available == 'true' }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          COMPARE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH?expand=1"
+          if [[ "$RELEASED" == true ]]; then
+            STATE="The engine was built and released, but \`$BRANCH\` could not be merged into \`$BASE\`. Please [merge it by hand]($COMPARE_URL)."
+          elif [[ "$PASSES" == true ]]; then
+            STATE="The update needed fixes. With those on \`$BRANCH\`, the build and its tests pass. Please [review the changes and open a pull request]($COMPARE_URL). Merging it publishes the release."
+          elif [[ "$CLAUDE_RAN" == true ]]; then
+            STATE="The build failed and Claude could not fix it. Its attempts, if any, are on [\`$BRANCH\`]($COMPARE_URL)."
+          else
+            STATE="The build failed or was cancelled. Claude did not run; if the build failed, check the secret \`CLAUDE_CODE_OAUTH_TOKEN\`. The branch is [\`$BRANCH\`]($COMPARE_URL)."
+          fi
+          BODY="$STATE
+
+          [Log of this run]($RUN_URL). To try again, start the workflow *Update OrcaSlicer* with the version \`$VERSION\`."
+
+          TITLE="Update to OrcaSlicer $VERSION"
+          NUMBER=$(gh issue list --state open --limit 200 --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\") | .number] | first // empty")
+          if [[ -n "$NUMBER" ]]; then
+            gh issue comment "$NUMBER" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi

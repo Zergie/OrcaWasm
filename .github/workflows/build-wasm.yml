@@ -7,9 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       orca_version:
-        description: 'OrcaSlicer tag to build (e.g. v2.5.5)'
-        default: 'v2.5.5'
+        description: 'OrcaSlicer tag to build (e.g. v2.5.5). Empty: the one in versions.env'
+        required: false
+  # Called by update-orcaslicer.yml.
+  workflow_call:
+    inputs:
+      orca_version:
+        type: string
         required: true
+      ref:
+        description: 'Branch of this repository to build'
+        type: string
+        required: true
+      dry_run:
+        description: 'Build and test only, without a release'
+        type: boolean
+        default: false
   push:
     tags: ['wasm-v*.*.*']
     # Auto-publish a new patch release whenever a bridge/build-pipeline change
@@ -29,6 +42,7 @@ on:
       - 'wasm/**'
       - 'CMakeLists.txt'
       - '.gitmodules'
+      - 'versions.env'
       - '.github/workflows/build-wasm.yml'
   # Run on PRs that touch the WASM build pipeline so compilation breakage is
   # caught before merge.
@@ -42,6 +56,7 @@ on:
       - 'wasm/**'
       - 'CMakeLists.txt'
       - '.gitmodules'
+      - 'versions.env'
       - '.github/workflows/build-wasm.yml'
 
 permissions:
@@ -55,7 +70,7 @@ permissions:
 # own per-PR group so unrelated PRs don't needlessly queue
 # behind each other.
 concurrency:
-  group: build-wasm-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event.inputs.orca_version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v2.5.5') }}
+  group: build-wasm-${{ github.event_name == 'pull_request' && github.event.pull_request.number || inputs.orca_version || 'default' }}
 
 jobs:
   # Resolve the next immutable multithreaded release number before building.
@@ -63,13 +78,30 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       next_patch: ${{ steps.resolve.outputs.next_patch }}
-    env:
-      ORCA_VERSION: ${{ github.event.inputs.orca_version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v2.5.5' }}
+      orca_version: ${{ steps.version.outputs.orca_version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve OrcaSlicer version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.orca_version }}
+        run: |
+          source versions.env
+          ORCA_VERSION="${REQUESTED:-$ORCA_VERSION}"
+          if [[ ! "$ORCA_VERSION" =~ ^v[0-9]+(\.[0-9]+){2,3}$ ]]; then
+            echo "::error::Invalid OrcaSlicer version: '$ORCA_VERSION'"
+            exit 1
+          fi
+          echo "orca_version=$ORCA_VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Resolve shared release patch
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          ORCA_VERSION: ${{ steps.version.outputs.orca_version }}
         run: |
           # PR builds validate the compiler but never publish. Keep a valid
           # output so the dependent build still runs on pull_request.
@@ -108,13 +140,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350  # OCCT 8 alone takes 1-2 h without a cache; GitHub allows 360
 
+    # Versions of OrcaSlicer and its dependencies come from versions.env.
     env:
-      ORCA_VERSION: ${{ github.event.inputs.orca_version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v2.5.5' }}
-      OCCT_VERSION: "8.0.1"
-      # Pinned (not "latest") for reproducible builds — matches the version
-      # documented for local builds in the repository README.
-      EMSDK_VERSION: "3.1.74"
-      ONETBB_VERSION: "v2021.13.2"
       EMSDK: /opt/emsdk
       # OrcaWasm is built with Emscripten pthreads and real oneTBB.
       OUTPUT_NAME: slicer-mt
@@ -129,10 +156,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           # Full history so "Upload to GitHub Release" below can compute a
           # changelog (git log between the previous wasm-* release tag and
           # HEAD). Negligible next to a 1-3 h build.
           fetch-depth: 0
+
+      - name: Load pinned versions
+        env:
+          RESOLVED: ${{ needs.release_version.outputs.orca_version }}
+        run: |
+          grep -E '^[A-Z0-9_]+=' versions.env >> "$GITHUB_ENV"
+          echo "ORCA_VERSION=$RESOLVED" >> "$GITHUB_ENV"
 
       # ── Node 26 supports the final wasm64 encoding used by the EH probe ──
       - uses: actions/setup-node@v7
@@ -221,7 +256,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: deps-install
-          key: wasm-deps-${{ runner.os }}-mt-orca-${{ env.ORCA_VERSION }}-occt-${{ env.OCCT_VERSION }}-onetbb-${{ env.ONETBB_VERSION }}-native-eh-v19
+          key: wasm-deps-${{ runner.os }}-mt-orca-${{ env.ORCA_VERSION }}-occt-${{ env.OCCT_VERSION }}-onetbb-${{ env.ONETBB_VERSION }}-native-eh-v19-${{ hashFiles('versions.env') }}
           # On a key bump, fall back to the closest previous cache. Stamp files
           # make partial deps-install safe, so only changed deps get rebuilt
           # instead of redoing the full ~3 h build (OCCT alone is ~45 min).
@@ -263,7 +298,6 @@ jobs:
       - name: Build WASM deps — Boost
         run: |
           source "$EMSDK/emsdk_env.sh"
-          BOOST_VERSION="1.84.0"
           BOOST_UNDERSCORE="${BOOST_VERSION//./_}"
           INSTALL="$(pwd)/deps-install"
           # _v3 suffix: manually bumped, not tied to BOOST_VERSION — the
@@ -347,12 +381,10 @@ jobs:
         run: |
           source "$EMSDK/emsdk_env.sh"
           INSTALL="$(pwd)/deps-install"
-          STAMP="${INSTALL}/.math_built_mpfr4.2.2_cgal6.2.1_mt_native_eh_v1"
+          STAMP="${INSTALL}/.math_built_mpfr${MPFR_VERSION}_cgal${CGAL_VERSION}_mt_native_eh_v1"
           [[ -f "${STAMP}" ]] && echo "[math] stamp exists — skip" && exit 0
 
           GMP_VERSION=6.3.0
-          MPFR_VERSION=4.2.2
-          CGAL_VERSION=6.2.1
           DL=/tmp/math-dl
           mkdir -p "${DL}"
 
@@ -421,21 +453,21 @@ jobs:
           # differ by -pthread) so that bumping either invalidates it even
           # if the cache step above only fell back to an older cache via
           # restore-keys.
-          STAMP="${INSTALL}/.headers_built_eigen5.0.1_nlohmann3.11.3_expat2.10.0_nlopt2.7.1_cereal1.3.2_mt_native_eh_v1"
+          STAMP="${INSTALL}/.headers_built_eigen${EIGEN_VERSION}_nlohmann${NLOHMANN_VERSION}_expat${EXPAT_VERSION}_nlopt${NLOPT_VERSION}_cereal${CEREAL_VERSION}_mt_native_eh_v1"
           [[ -f "${STAMP}" ]] && echo "[headers+expat+nlopt] cached" && exit 0
 
           # ── Eigen3 (header-only, install cmake config) ────────────────
           echo "[eigen3] installing…"
-          curl -fL "https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz" \
+          curl -fL "https://gitlab.com/libeigen/eigen/-/archive/${EIGEN_VERSION}/eigen-${EIGEN_VERSION}.tar.gz" \
             | tar xz -C /tmp/
-          cmake -S /tmp/eigen-5.0.1 -B /tmp/eigen-build -G Ninja \
+          cmake -S "/tmp/eigen-${EIGEN_VERSION}" -B /tmp/eigen-build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="${INSTALL}" \
             -DBUILD_TESTING=OFF
           cmake --build /tmp/eigen-build --target install
 
           # ── nlohmann/json (header-only, install cmake config) ─────────
           echo "[nlohmann] installing…"
-          git clone --depth 1 --branch v3.11.3 \
+          git clone --depth 1 --branch "v${NLOHMANN_VERSION}" \
             https://github.com/nlohmann/json.git /tmp/nlohmann
           cmake -S /tmp/nlohmann -B /tmp/nlohmann-build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="${INSTALL}" \
@@ -445,9 +477,9 @@ jobs:
 
           # ── EXPAT (XML parser — needed by libslic3r) ──────────────────
           echo "[expat] building…"
-          curl -fL "https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz" \
+          curl -fL "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_VERSION//./_}/expat-${EXPAT_VERSION}.tar.xz" \
             | tar xJ -C /tmp/
-          emcmake cmake -S /tmp/expat-2.10.0 -B /tmp/expat-build -G Ninja \
+          emcmake cmake -S "/tmp/expat-${EXPAT_VERSION}" -B /tmp/expat-build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="${INSTALL}" \
             -DEXPAT_BUILD_TOOLS=OFF \
             -DEXPAT_BUILD_EXAMPLES=OFF \
@@ -458,9 +490,9 @@ jobs:
 
           # ── NLopt (optimizer — needed by libslic3r) ───────────────────
           echo "[nlopt] building…"
-          curl -fL "https://github.com/stevengj/nlopt/archive/v2.7.1.tar.gz" \
+          curl -fL "https://github.com/stevengj/nlopt/archive/v${NLOPT_VERSION}.tar.gz" \
             | tar xz -C /tmp/
-          emcmake cmake -S /tmp/nlopt-2.7.1 -B /tmp/nlopt-build -G Ninja \
+          emcmake cmake -S "/tmp/nlopt-${NLOPT_VERSION}" -B /tmp/nlopt-build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="${INSTALL}" \
             -DNLOPT_CXX=ON \
             -DNLOPT_PYTHON=OFF \
@@ -475,7 +507,7 @@ jobs:
 
           # ── cereal (header-only serialization — needed by libslic3r) ─────
           echo "[cereal] installing…"
-          git clone --depth 1 --branch v1.3.2 \
+          git clone --depth 1 --branch "v${CEREAL_VERSION}" \
             https://github.com/USCiLab/cereal.git /tmp/cereal
           cmake -S /tmp/cereal -B /tmp/cereal-build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="${INSTALL}" \
@@ -520,13 +552,12 @@ jobs:
           ls "${INSTALL}/lib/liblibnoise_static.a" && echo "  lib OK"
           touch "${STAMP}"
 
-      # ── OCCT 8.0.1 (STEP / IGES CAD kernel) ─────────────────────────────────
+      # ── OCCT (STEP / IGES CAD kernel) ─────────────────────────────────
       # Builds the minimal STEP+IGES+tessellation subset of OCCT for WASM.
       # ~30-60 min first build; subsequent runs skip via stamp file.
       - name: Build WASM deps — OCCT
         run: |
           source "$EMSDK/emsdk_env.sh"
-          OCCT_VERSION="8.0.1"
           OCCT_TAG="V${OCCT_VERSION//./_}"
           INSTALL="$(pwd)/deps-install"
           # _v4 suffix: manually bumped, not tied to OCCT_TAG — the WebAssembly
@@ -688,7 +719,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: deps-install
-          key: wasm-deps-${{ runner.os }}-mt-orca-${{ env.ORCA_VERSION }}-occt-${{ env.OCCT_VERSION }}-onetbb-${{ env.ONETBB_VERSION }}-native-eh-v19
+          key: wasm-deps-${{ runner.os }}-mt-orca-${{ env.ORCA_VERSION }}-occt-${{ env.OCCT_VERSION }}-onetbb-${{ env.ONETBB_VERSION }}-native-eh-v19-${{ hashFiles('versions.env') }}
 
       # ── Configure WASM build ─────────────────────────────────────────
       # Builds from OrcaSlicer's own root cmake (with our patches applied).
@@ -752,7 +783,7 @@ jobs:
           ls -lh artifacts/ 2>/dev/null || true
 
           # Fallback copy if POST_BUILD didn't run.  ${OUTPUT_NAME}.data only
-          # exists when a --preload-file bundle is used; the v2.5.5 engine
+          # exists when a --preload-file bundle is used; the current engine
           # has none, so it is copied only if present.
           BUILDDIR="build-wasm/wasm"
           if [[ ! -f "artifacts/${OUTPUT_NAME}.js" ]] && [[ -f "${BUILDDIR}/${OUTPUT_NAME}.js" ]]; then
@@ -836,7 +867,7 @@ jobs:
       # Releases contain only the pthread-enabled engine and retain the
       # -multithreaded tag suffix for compatibility with existing consumers.
       - name: Upload to GitHub Release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.dry_run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -906,7 +937,7 @@ jobs:
           # may attach it to a newer master tip (for example an auto-bump
           # commit pushed while this multi-minute build was running).
           if OUTPUT=$(gh release create "$TAG" wasm-artifacts/* \
-              --target "$GITHUB_SHA" \
+              --target "$(git rev-parse HEAD)" \
               --title "WASM build for OrcaSlicer $ORCA_VERSION ($TAG)" \
               --notes-file release-notes.md \
               --repo "$GITHUB_REPOSITORY" 2>&1); then
