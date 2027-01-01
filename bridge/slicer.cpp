@@ -3304,7 +3304,7 @@ oneslicer_status_t oneslicer_get_capabilities(uint8_t** out_json, uint32_t* out_
     constexpr const char* requires_sab = "true";
     const std::string json = std::string(R"({
   "api":{"name":"one-slicer-api","version":"0.7.0"},
-  "engine":{"family":"OrcaSlicer","version":"2.5.5"},
+  "engine":{"family":"OrcaSlicer","version":")" SoftFever_VERSION R"("},
   "runtime":{"threadingModel":")") + threading_model + R"(","supportedHosts":["web","worker","node"],"requiresSharedArrayBuffer":)" + requires_sab + R"(,"requiresCrossOriginIsolated":)" + requires_sab + R"(,"cancellationMode":"cooperative"},
   "configuration":{"initFormats":["orca.native-json"],"fullProfileFormats":["project.3mf"],"profileApplyFormats":["orca.profile-json","orca.native-json"]},
   "project":{"meshFormats":["stl"],"faceAttributeSemantics":{"triangle":[],"brepFace":[]},"nativeProjectFormats":["project.3mf"],"preservationPolicies":["require","best-effort","portable"],"sliceArtifactExport":"supported"},

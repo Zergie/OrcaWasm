@@ -17,6 +17,7 @@ overrides/            source overrides for unavailable desktop libraries
 patches/              idempotent OrcaSlicer compatibility patcher
 wasm/                 Emscripten target and compatibility shims
 scripts/              local build, smoke-test, and build-probe tools
+versions.env          pinned versions of OrcaSlicer and its dependencies
 .github/workflows/    reproducible CI build and release workflow
 ```
 
@@ -224,6 +225,26 @@ conformance tests also publish a **prerelease**
 build before merge. Prereleases never match the `-patchN` numbering and are
 skipped by consumers that resolve the newest release. Closing the PR deletes
 its prereleases and tags (`cleanup-pr-prereleases.yml`).
+
+### New OrcaSlicer releases
+
+`Update OrcaSlicer` (`update-orcaslicer.yml`) looks for a new stable OrcaSlicer
+release every day. For a new version it creates the branch `update/vX.Y.Z`, raises
+the version there and builds it.
+
+- **Build and tests pass:** the engine is released and the branch merged into `master`.
+- **They fail:** Claude gets the log and up to two attempts at a fix on the branch.
+  Each fix is built and tested, but neither released nor merged. An issue links the
+  result for review. Merging it into `master` publishes the release.
+
+A version is only tried once. To try again, start the workflow by hand with that
+version; it continues on the existing branch and leaves the release to your merge.
+The workflow needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from
+`claude setup-token`). Without it there is only the issue. Claude runs with read
+access to the repository; a separate job commits its changes, without those to
+`.github/`.
+
+GitHub disables the schedule after 60 days without activity in the repository.
 
 ## Licence and notices
 
